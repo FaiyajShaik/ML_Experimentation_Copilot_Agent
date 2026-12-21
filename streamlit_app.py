@@ -289,11 +289,11 @@ if prompt:
                 "content": response,
             })
 
-        except Exception:
+        except Exception as exc:
             st.error(
-                "The request could not be completed. "
-                "Check the dataset, target column and API quota."
+                f"Request failed: {type(exc).__name__}: {str(exc)[:1000]}"
             )
+            print(f"Agent execution error: {type(exc).__name__}: {exc}")
 
 if remaining <= 0:
     st.warning("Session request limit reached.")
