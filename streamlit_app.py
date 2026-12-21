@@ -54,6 +54,27 @@ def load_dataset(uploaded_file):
     return df
 
 
+def extract_response_text(content):
+    """Extract readable text from LangChain response content."""
+
+    if isinstance(content, str):
+        return content
+
+    if isinstance(content, list):
+        text_parts = [
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+        ]
+
+        if text_parts:
+            return "\\n".join(text_parts)
+
+    return str(content)
+
+
 def get_agent(df):
     """Initialize the agent using the cloud secret."""
 
@@ -255,10 +276,9 @@ if prompt:
                 )
 
                 updated_messages = result["messages"]
-                response = updated_messages[-1].content
-
-                if not isinstance(response, str):
-                    response = str(response)
+                response = extract_response_text(
+                    updated_messages[-1].content
+                )
 
                 st.session_state["agent_messages"] = updated_messages
 
