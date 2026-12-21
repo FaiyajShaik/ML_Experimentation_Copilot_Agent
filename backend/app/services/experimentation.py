@@ -173,4 +173,11 @@ def run_classification_experiment(
         # Internal fitted artifacts for later prediction and explainability.
         "preprocessor": preprocessor,
         "trained_models": trained_models,
+
+        # Original held-out data for explainability and feature importance.
+        "X_train": X_train.copy(),
+        "X_test": X_test.copy(),
+        "y_test": y_test.copy(),
+        "feature_columns": X.columns.tolist(),
+        "positive_label": positive_label,
     }

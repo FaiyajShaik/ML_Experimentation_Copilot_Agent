@@ -5,11 +5,20 @@ from langchain_core.tools import tool
 from backend.app.services.experimentation import (
     run_classification_experiment,
 )
+from backend.app.services.permutation_importance import (
+    calculate_permutation_importance,
+)
 from backend.app.api.experiments import make_json_safe
 
 
-def create_classification_tool(df: pd.DataFrame):
-    """Create a classification tool for the supplied dataset."""
+def create_classification_tool(
+    df: pd.DataFrame,
+    experiment_state: dict | None = None,
+):
+    """Create a classification tool with shared experiment state."""
+
+    if experiment_state is None:
+        experiment_state = {}
 
     @tool
     def run_classification(
@@ -22,8 +31,8 @@ def create_classification_tool(df: pd.DataFrame):
         experiment on the supplied dataset.
 
         Args:
-            target_column: Name of the prediction target.
-            identifier_columns: Columns to exclude from training.
+            target_column: Exact name of the prediction target.
+            identifier_columns: Exact columns to exclude from training.
         """
 
         result = run_classification_experiment(
@@ -32,6 +41,9 @@ def create_classification_tool(df: pd.DataFrame):
             identifier_columns=identifier_columns,
         )
 
+        if result.get("experiment_status") == "completed":
+            experiment_state["last_experiment"] = result
+
         return make_json_safe({
             "experiment_status": result["experiment_status"],
             "problem_type": result["problem_type"],
@@ -39,6 +51,261 @@ def create_classification_tool(df: pd.DataFrame):
             "split_metadata": result["split_metadata"],
             "evaluation_results": result["evaluation_results"],
             "comparison": result["comparison"],
+            "feature_columns": result.get("feature_columns", []),
         })
 
     return run_classification
+
+
+def create_permutation_importance_tool(experiment_state: dict):
+    """Create a tool for calculating actual permutation importance."""
+
+    @tool
+    def calculate_feature_importance(
+        model_name: str,
+        n_repeats: int = 10,
+    ) -> dict:
+        """Calculate permutation feature importance for a trained model.
+
+        Use this tool when the user asks which features influence
+        predictions or requests feature importance.
+
+        This tool requires a completed classification experiment.
+
+        Args:
+            model_name: Exact trained model name, such as
+                Logistic Regression, Decision Tree, Random Forest,
+                XGBoost or LightGBM.
+            n_repeats: Number of feature shuffling repetitions.
+        """
+
+        experiment = experiment_state.get("last_experiment")
+
+        if not experiment:
+            return {
+                "status": "error",
+                "message": (
+                    "No completed experiment is available. "
+                    "Run a classification experiment first."
+                ),
+            }
+
+        if experiment.get("experiment_status") != "completed":
+            return {
+                "status": "error",
+                "message": "The latest experiment did not complete successfully.",
+            }
+
+        trained_models = experiment.get("trained_models", {})
+
+        if model_name not in trained_models:
+            return {
+                "status": "error",
+                "message": (
+                    f"Model '{model_name}' is not available in the latest "
+                    f"experiment. Available models: {list(trained_models)}"
+                ),
+            }
+
+        required_artifacts = [
+            "preprocessor",
+            "X_test",
+            "y_test",
+            "positive_label",
+        ]
+
+        missing_artifacts = [
+            key for key in required_artifacts
+            if key not in experiment
+        ]
+
+        if missing_artifacts:
+            return {
+                "status": "error",
+                "message": (
+                    "Experiment is missing required artifacts: "
+                    f"{missing_artifacts}"
+                ),
+            }
+
+        result = calculate_permutation_importance(
+            model=trained_models[model_name],
+            preprocessor=experiment["preprocessor"],
+            X_test=experiment["X_test"],
+            y_test=experiment["y_test"],
+            positive_label=experiment["positive_label"],
+            n_repeats=n_repeats,
+        )
+
+        result["model_name"] = model_name
+
+        return make_json_safe(result)
+
+    return calculate_feature_importance
+
+
+def create_shap_explanation_tool(experiment_state: dict):
+    """Create a tool for actual SHAP explanations."""
+
+    @tool
+    def explain_model_with_shap(
+        model_name: str,
+        background_size: int = 100,
+        explain_size: int = 100,
+        top_features: int = 10,
+    ) -> dict:
+        """Calculate global and local SHAP explanations.
+
+        Supported models:
+        - Logistic Regression
+        - Random Forest
+
+        Use this tool when the user explicitly requests SHAP,
+        SHAP values, or local explanations of model predictions.
+
+        Args:
+            model_name: Exact model name from the latest experiment.
+            background_size: Number of training rows for the background.
+            explain_size: Number of test rows to explain.
+            top_features: Maximum features shown per explanation.
+        """
+
+        experiment = experiment_state.get("last_experiment")
+
+        if not experiment or experiment.get("experiment_status") != "completed":
+            return {
+                "status": "error",
+                "message": "Run a successful classification experiment first.",
+            }
+
+        supported_models = ["Logistic Regression", "Random Forest"]
+
+        if model_name not in supported_models:
+            return {
+                "status": "error",
+                "message": (
+                    f"SHAP is currently supported only for {supported_models}. "
+                    "Use permutation importance for other models."
+                ),
+            }
+
+        trained_models = experiment.get("trained_models", {})
+
+        if model_name not in trained_models:
+            return {
+                "status": "error",
+                "message": (
+                    f"Model '{model_name}' is unavailable. "
+                    f"Available models: {list(trained_models)}"
+                ),
+            }
+
+        required = ["preprocessor", "X_train", "X_test"]
+
+        missing = [key for key in required if key not in experiment]
+
+        if missing:
+            return {
+                "status": "error",
+                "message": f"Missing experiment artifacts: {missing}",
+            }
+
+        if background_size <= 0 or explain_size <= 0 or top_features <= 0:
+            return {
+                "status": "error",
+                "message": "Sample sizes and top_features must be positive.",
+            }
+
+        import numpy as np
+        import pandas as pd
+        from scipy.sparse import issparse
+
+        from backend.app.services.model_explainability import (
+            explain_linear_model,
+            explain_tree_model,
+        )
+
+        model = trained_models[model_name]
+        preprocessor = experiment["preprocessor"]
+        X_train = experiment["X_train"]
+        X_test = experiment["X_test"]
+
+        rng = np.random.default_rng(42)
+
+        train_count = min(background_size, len(X_train))
+        test_count = min(explain_size, len(X_test))
+
+        train_positions = rng.choice(
+            len(X_train), train_count, replace=False
+        )
+        test_positions = rng.choice(
+            len(X_test), test_count, replace=False
+        )
+
+        sampled_train = X_train.iloc[train_positions]
+        sampled_test = X_test.iloc[test_positions]
+
+        train_transformed = preprocessor.transform(sampled_train)
+        test_transformed = preprocessor.transform(sampled_test)
+
+        if issparse(train_transformed):
+            train_transformed = train_transformed.toarray()
+
+        if issparse(test_transformed):
+            test_transformed = test_transformed.toarray()
+
+        feature_names = preprocessor.get_feature_names_out().tolist()
+
+        X_train_processed = pd.DataFrame(
+            train_transformed,
+            columns=feature_names,
+        )
+
+        X_test_processed = pd.DataFrame(
+            test_transformed,
+            columns=feature_names,
+        )
+
+        if model_name == "Logistic Regression":
+            result = explain_linear_model(
+                model=model,
+                X_train=X_train_processed,
+                X_test=X_test_processed,
+                background_size=len(X_train_processed),
+                explain_size=len(X_test_processed),
+                top_features=top_features,
+                random_state=42,
+            )
+        else:
+            result = explain_tree_model(
+                model=model,
+                X_train=X_train_processed,
+                X_test=X_test_processed,
+                background_size=len(X_train_processed),
+                explain_size=len(X_test_processed),
+                top_features=top_features,
+                random_state=42,
+            )
+
+        # Map sample positions back to the original held-out test rows.
+        for explanation in result["local_explanations"]:
+            position = explanation["sample_index"]
+            explanation["sample_index"] = int(test_positions[position])
+
+        result["sample_index_description"] = (
+            "Zero-based row position within the original held-out test set."
+        )
+
+        # Return compact, interpretable results rather than raw SHAP arrays.
+        result.pop("shap_values", None)
+        result["model_name"] = model_name
+        result["feature_names_are_transformed"] = True
+        result["note"] = (
+            "Feature names represent the preprocessed model inputs. "
+            "Categorical variables may appear as individual one-hot "
+            "encoded features."
+        )
+
+        return make_json_safe(result)
+
+    return explain_model_with_shap

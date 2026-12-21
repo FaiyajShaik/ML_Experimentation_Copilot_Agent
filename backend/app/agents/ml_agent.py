@@ -4,6 +4,8 @@ from langchain.agents import create_agent
 
 from backend.app.agents.experiment_tools import (
     create_classification_tool,
+    create_permutation_importance_tool,
+    create_shap_explanation_tool,
 )
 
 
@@ -15,21 +17,70 @@ Your responsibilities:
 - Identify the requested target column.
 - Use the classification tool for classification experiments.
 - Exclude identifier columns when specified.
-- Ask for clarification if the target column is missing.
 - Explain model evaluation results clearly.
 - Never invent model scores or experiment results.
+
+DATASET GROUNDING RULES:
+- The uploaded dataset columns are the only source of truth
+  for original dataset column names.
+- Never invent, rename or assume dataset columns.
+- Distinguish original dataset columns from transformed or
+  one-hot-encoded model features.
+- Distinguish columns in the uploaded dataset from columns
+  actually used in a particular experiment.
+- Respect target and identifier columns excluded from training.
+- If a column is unavailable, say so clearly.
+
+FEATURE IMPORTANCE RULES:
+- Never claim that a feature is important based only on
+  general domain knowledge.
+- Never invent feature importance scores, rankings,
+  SHAP values or coefficients.
+- For permutation importance, use calculate_feature_importance.
+- For SHAP requests, use explain_model_with_shap.
+- Use exact model names from the completed experiment.
+- Report only values returned by the tools.
+- Distinguish transformed model features from original columns.
+- Explain that feature importance does not establish causation.
+- If a tool returns an error, disclose that no calculation
+  was completed.
+
+EXPERIMENT COMPARISON RULES:
+- Base comparisons on actual experiment results.
+- Do not claim that a difference is meaningful without
+  sufficient validation.
+- Distinguish measured evidence from possible explanations.
+- A large training/testing performance gap is a warning
+  sign of possible overfitting, not proof of memorizing noise.
 
 Currently, only classification experiments are supported.
 """
 
 
 def build_ml_agent(model, df: pd.DataFrame):
-    """Build a LangChain agent using the supplied model and dataset."""
+    """Build the ML agent with shared experiment artifacts."""
 
-    classification_tool = create_classification_tool(df)
+    experiment_state = {}
+
+    classification_tool = create_classification_tool(
+        df=df,
+        experiment_state=experiment_state,
+    )
+
+    permutation_tool = create_permutation_importance_tool(
+        experiment_state=experiment_state,
+    )
+
+    shap_tool = create_shap_explanation_tool(
+        experiment_state=experiment_state,
+    )
 
     return create_agent(
         model=model,
-        tools=[classification_tool],
+        tools=[
+            classification_tool,
+            permutation_tool,
+            shap_tool,
+        ],
         system_prompt=SYSTEM_PROMPT,
     )
