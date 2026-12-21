@@ -225,87 +225,101 @@ def create_shap_explanation_tool(experiment_state: dict):
             explain_tree_model,
         )
 
-        model = trained_models[model_name]
-        preprocessor = experiment["preprocessor"]
-        X_train = experiment["X_train"]
-        X_test = experiment["X_test"]
+        stage = "preparing model inputs"
+        try:
+            model = trained_models[model_name]
+            preprocessor = experiment["preprocessor"]
+            X_train = experiment["X_train"]
+            X_test = experiment["X_test"]
 
-        rng = np.random.default_rng(42)
+            rng = np.random.default_rng(42)
 
-        train_count = min(background_size, len(X_train))
-        test_count = min(explain_size, len(X_test))
+            train_count = min(background_size, len(X_train))
+            test_count = min(explain_size, len(X_test))
 
-        train_positions = rng.choice(
-            len(X_train), train_count, replace=False
-        )
-        test_positions = rng.choice(
-            len(X_test), test_count, replace=False
-        )
-
-        sampled_train = X_train.iloc[train_positions]
-        sampled_test = X_test.iloc[test_positions]
-
-        train_transformed = preprocessor.transform(sampled_train)
-        test_transformed = preprocessor.transform(sampled_test)
-
-        if issparse(train_transformed):
-            train_transformed = train_transformed.toarray()
-
-        if issparse(test_transformed):
-            test_transformed = test_transformed.toarray()
-
-        feature_names = preprocessor.get_feature_names_out().tolist()
-
-        X_train_processed = pd.DataFrame(
-            train_transformed,
-            columns=feature_names,
-        )
-
-        X_test_processed = pd.DataFrame(
-            test_transformed,
-            columns=feature_names,
-        )
-
-        if model_name == "Logistic Regression":
-            result = explain_linear_model(
-                model=model,
-                X_train=X_train_processed,
-                X_test=X_test_processed,
-                background_size=len(X_train_processed),
-                explain_size=len(X_test_processed),
-                top_features=top_features,
-                random_state=42,
+            train_positions = rng.choice(
+                len(X_train), train_count, replace=False
             )
-        else:
-            result = explain_tree_model(
-                model=model,
-                X_train=X_train_processed,
-                X_test=X_test_processed,
-                background_size=len(X_train_processed),
-                explain_size=len(X_test_processed),
-                top_features=top_features,
-                random_state=42,
+            test_positions = rng.choice(
+                len(X_test), test_count, replace=False
             )
 
-        # Map sample positions back to the original held-out test rows.
-        for explanation in result["local_explanations"]:
-            position = explanation["sample_index"]
-            explanation["sample_index"] = int(test_positions[position])
+            sampled_train = X_train.iloc[train_positions]
+            sampled_test = X_test.iloc[test_positions]
 
-        result["sample_index_description"] = (
-            "Zero-based row position within the original held-out test set."
-        )
+            stage = "transforming training data"
+            train_transformed = preprocessor.transform(sampled_train)
 
-        # Return compact, interpretable results rather than raw SHAP arrays.
-        result.pop("shap_values", None)
-        result["model_name"] = model_name
-        result["feature_names_are_transformed"] = True
-        result["note"] = (
-            "Feature names represent the preprocessed model inputs. "
-            "Categorical variables may appear as individual one-hot "
-            "encoded features."
-        )
+            stage = "transforming test data"
+            test_transformed = preprocessor.transform(sampled_test)
 
-        return make_json_safe(result)
+            if issparse(train_transformed):
+                train_transformed = train_transformed.toarray()
+
+            if issparse(test_transformed):
+                test_transformed = test_transformed.toarray()
+
+            feature_names = preprocessor.get_feature_names_out().tolist()
+
+            X_train_processed = pd.DataFrame(
+                train_transformed,
+                columns=feature_names,
+            )
+
+            X_test_processed = pd.DataFrame(
+                test_transformed,
+                columns=feature_names,
+            )
+
+            stage = "calculating SHAP values"
+
+            if model_name == "Logistic Regression":
+                result = explain_linear_model(
+                    model=model,
+                    X_train=X_train_processed,
+                    X_test=X_test_processed,
+                    background_size=len(X_train_processed),
+                    explain_size=len(X_test_processed),
+                    top_features=top_features,
+                    random_state=42,
+                )
+            else:
+                result = explain_tree_model(
+                    model=model,
+                    X_train=X_train_processed,
+                    X_test=X_test_processed,
+                    background_size=len(X_train_processed),
+                    explain_size=len(X_test_processed),
+                    top_features=top_features,
+                    random_state=42,
+                )
+
+            for explanation in result["local_explanations"]:
+                position = explanation["sample_index"]
+                explanation["sample_index"] = int(test_positions[position])
+
+            result["sample_index_description"] = (
+                "Zero-based row position within the original held-out test set."
+            )
+
+            result.pop("shap_values", None)
+            result["model_name"] = model_name
+            result["feature_names_are_transformed"] = True
+            result["note"] = (
+                "Feature names represent the preprocessed model inputs. "
+                "Categorical variables may appear as individual one-hot "
+                "encoded features."
+            )
+
+            stage = "serializing SHAP results"
+            return make_json_safe(result)
+
+        except Exception as exc:
+            return {
+                "status": "error",
+                "stage": stage,
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:1500],
+            }
 
     return explain_model_with_shap
