@@ -317,7 +317,34 @@ def create_shap_explanation_tool(experiment_state: dict):
             )
 
             stage = "serializing SHAP results"
-            return make_json_safe(result)
+
+            print(
+                "[SHAP DEBUG] Service result keys:",
+                list(result.keys()),
+                flush=True,
+            )
+
+            print(
+                "[SHAP DEBUG] Additivity checks count:",
+                len(result.get("additivity_checks", [])),
+                flush=True,
+            )
+
+            safe_result = make_json_safe(result)
+
+            print(
+                "[SHAP DEBUG] Serialized result keys:",
+                list(safe_result.keys()),
+                flush=True,
+            )
+
+            print(
+                "[SHAP DEBUG] Serialized additivity checks count:",
+                len(safe_result.get("additivity_checks", [])),
+                flush=True,
+            )
+
+            return safe_result
 
         except Exception as exc:
             return {
