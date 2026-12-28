@@ -52,7 +52,10 @@ def create_dataset_profile_tool(df: pd.DataFrame):
                 "dataset_overview": overview,
                 "missing_value_profile": missing,
                 "data_type_profile": data_types,
-                "identifier_columns": data_types["identifier"],
+                "identifier_columns": [
+                    str(column).strip()
+                    for column in data_types["identifier"]
+                ],
                 "target_distribution": None,
             }
 
