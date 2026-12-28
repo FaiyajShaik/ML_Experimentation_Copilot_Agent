@@ -311,6 +311,8 @@ def explain_linear_model(
     }
 
 
+
+
 def explain_tree_model(
     model,
     X_train,
@@ -324,17 +326,12 @@ def explain_tree_model(
     Generate global and local SHAP explanations for a fitted
     binary Random Forest classifier.
 
-    SHAP values explain the positive class's predicted probability.
-
-    Tree-path-dependent uses the training path statistics stored
-    in the trees instead of an external background dataset.
+    For scikit-learn Random Forest, SHAP raw outputs are verified
+    against positive-class predicted probabilities.
     """
 
     if not hasattr(model, "estimators_"):
         raise ValueError("Model must be a fitted tree-based classifier.")
-
-    if not hasattr(model, "predict_proba"):
-        raise ValueError("Model must support predict_proba.")
 
     feature_names = _validate_explainability_inputs(
         model,
@@ -345,7 +342,6 @@ def explain_tree_model(
         top_features,
     )
 
-    # 1. Select reproducible explanation samples.
     rng = np.random.default_rng(random_state)
 
     explain_count = min(explain_size, len(X_test))
@@ -358,17 +354,15 @@ def explain_tree_model(
 
     explanation_data = X_test.iloc[explain_indices]
 
-    # 2. Identify the positive class.
     positive_class_index = 1
 
-    # 3. Initialize TreeExplainer.
+    # Preserve the original tree-path-dependent configuration.
     explainer = shap.TreeExplainer(
         model,
         feature_perturbation="tree_path_dependent",
         model_output="raw",
     )
 
-    # 4. Calculate SHAP values.
     explanation = explainer(explanation_data)
 
     shap_values = np.asarray(explanation.values)
@@ -380,19 +374,61 @@ def explain_tree_model(
     if base_values.ndim == 2:
         base_values = base_values[:, positive_class_index]
 
+    if base_values.ndim == 0:
+        base_values = np.repeat(base_values, explain_count)
+
     if shap_values.shape != (explain_count, len(feature_names)):
-        raise ValueError("Unexpected SHAP output dimensions.")
+        raise ValueError(
+            f"Unexpected SHAP output dimensions: {shap_values.shape}"
+        )
 
     if base_values.shape != (explain_count,):
-        raise ValueError("Unexpected SHAP base value dimensions.")
+        raise ValueError(
+            f"Unexpected SHAP base value dimensions: {base_values.shape}"
+        )
 
-    # 5. Calculate global feature importance.
+    # Obtain actual positive-class probabilities from the fitted model.
+    predicted_probabilities = np.asarray(
+        model.predict_proba(explanation_data)
+    )
+
+    actual_positive_probabilities = predicted_probabilities[
+        :, positive_class_index
+    ]
+
+    # Reconstruct each output using the complete SHAP vector.
+    shap_sums = shap_values.sum(axis=1)
+    reconstructed_outputs = base_values + shap_sums
+
+    additivity_checks = []
+
+    for i in range(explain_count):
+        additivity_error = abs(
+            reconstructed_outputs[i]
+            - actual_positive_probabilities[i]
+        )
+
+        additivity_checks.append({
+            "sample_index": int(explain_indices[i]),
+            "base_value": float(base_values[i]),
+            "shap_value_sum": float(shap_sums[i]),
+            "reconstructed_output": float(reconstructed_outputs[i]),
+            "actual_model_output": float(
+                actual_positive_probabilities[i]
+            ),
+            "absolute_additivity_error": float(additivity_error),
+            "predicted_positive_probability": float(
+                actual_positive_probabilities[i]
+            ),
+            "probability_from_shap": float(reconstructed_outputs[i]),
+            "absolute_probability_error": float(additivity_error),
+        })
+
     feature_importance = _build_feature_importance(
         feature_names,
         shap_values,
     )
 
-    # 6. Generate local explanations.
     local_explanations = _build_local_explanations(
         model,
         explanation_data,
@@ -416,5 +452,11 @@ def explain_tree_model(
             orient="records"
         ),
         "local_explanations": local_explanations,
+        "additivity_checks": additivity_checks,
+        "additivity_check_description": (
+            "For each sample, base_value + sum(SHAP values) is "
+            "compared against the fitted Random Forest positive-class "
+            "predict_proba output."
+        ),
         "shap_values": shap_values,
     }
