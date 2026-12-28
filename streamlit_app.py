@@ -18,6 +18,9 @@ st.set_page_config(
 MAX_FILE_SIZE = 25 * 1024 * 1024
 MAX_CHAT_REQUESTS = 10
 
+if "uploader_version" not in st.session_state:
+    st.session_state["uploader_version"] = 0
+
 
 def reset_session():
     """Clear dataset-specific agent and conversation state."""
@@ -35,7 +38,7 @@ def start_new_dataset():
 
     st.session_state["dataset"] = None
     st.session_state["dataset_hash"] = None
-    st.session_state["dataset_uploader"] = None
+    st.session_state["uploader_version"] += 1
 
 
 def load_dataset(uploaded_file):
@@ -141,7 +144,7 @@ with st.sidebar:
     uploaded_file = st.file_uploader(
         "Upload a CSV or Parquet file",
         type=["csv", "parquet"],
-        key="dataset_uploader",
+        key=f"dataset_uploader_{st.session_state['uploader_version']}",
     )
 
     st.caption("Maximum dataset size: 25 MB")
