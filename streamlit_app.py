@@ -28,6 +28,16 @@ def reset_session():
     st.session_state["request_count"] = 0
 
 
+def start_new_dataset():
+    """Reset the current dataset and start a fresh experiment."""
+
+    reset_session()
+
+    st.session_state["dataset"] = None
+    st.session_state["dataset_hash"] = None
+    st.session_state["dataset_uploader"] = None
+
+
 def load_dataset(uploaded_file):
     """Read an uploaded dataset without saving it to disk."""
 
@@ -122,9 +132,16 @@ st.warning(
 with st.sidebar:
     st.header("Dataset Upload")
 
+    st.button(
+        "New Dataset",
+        on_click=start_new_dataset,
+        use_container_width=True,
+    )
+
     uploaded_file = st.file_uploader(
         "Upload a CSV or Parquet file",
         type=["csv", "parquet"],
+        key="dataset_uploader",
     )
 
     st.caption("Maximum dataset size: 25 MB")
