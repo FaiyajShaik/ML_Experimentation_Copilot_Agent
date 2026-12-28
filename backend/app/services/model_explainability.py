@@ -209,7 +209,68 @@ def explain_linear_model(
     if base_values.shape != (explain_count,):
         raise ValueError("Unexpected SHAP base value dimensions.")
 
-    # 3. Calculate global feature importance.
+    # 3. Verify SHAP additivity against the fitted model.
+    positive_class_index = 1
+
+    if not hasattr(model, "decision_function"):
+        raise ValueError(
+            "Model does not expose decision_function for SHAP verification."
+        )
+
+    decision_values = np.asarray(
+        model.decision_function(explanation_data)
+    ).reshape(-1)
+
+    predicted_probabilities = np.asarray(
+        model.predict_proba(explanation_data)
+    )
+
+    if decision_values.shape != (explain_count,):
+        raise ValueError("Unexpected decision_function output dimensions.")
+
+    if predicted_probabilities.shape[0] != explain_count:
+        raise ValueError("Unexpected predict_proba output dimensions.")
+
+    if predicted_probabilities.shape[1] <= positive_class_index:
+        raise ValueError("Positive-class probability is unavailable.")
+
+    shap_sums = shap_values.sum(axis=1)
+    reconstructed_outputs = base_values + shap_sums
+
+    from scipy.special import expit
+
+    probabilities_from_decision = expit(decision_values)
+    actual_positive_probabilities = predicted_probabilities[
+        :, positive_class_index
+    ]
+
+    additivity_checks = []
+
+    for i in range(explain_count):
+        additivity_checks.append({
+            "sample_index": int(explain_indices[i]),
+            "base_value": float(base_values[i]),
+            "shap_value_sum": float(shap_sums[i]),
+            "reconstructed_log_odds": float(reconstructed_outputs[i]),
+            "actual_decision_function": float(decision_values[i]),
+            "absolute_additivity_error": float(
+                abs(reconstructed_outputs[i] - decision_values[i])
+            ),
+            "predicted_positive_probability": float(
+                actual_positive_probabilities[i]
+            ),
+            "probability_from_decision_function": float(
+                probabilities_from_decision[i]
+            ),
+            "absolute_probability_error": float(
+                abs(
+                    actual_positive_probabilities[i]
+                    - probabilities_from_decision[i]
+                )
+            ),
+        })
+
+    # 4. Calculate global feature importance.
     feature_importance = _build_feature_importance(
         feature_names,
         shap_values,
@@ -240,6 +301,12 @@ def explain_linear_model(
             orient="records"
         ),
         "local_explanations": local_explanations,
+        "additivity_checks": additivity_checks,
+        "additivity_check_description": (
+            "For each sample, base_value + sum(SHAP values) is compared "
+            "against the model decision_function output. Logistic "
+            "Regression outputs are on the log-odds scale."
+        ),
         "shap_values": shap_values,
     }
 

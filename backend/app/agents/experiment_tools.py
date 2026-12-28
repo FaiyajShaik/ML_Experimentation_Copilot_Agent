@@ -299,6 +299,10 @@ def create_shap_explanation_tool(experiment_state: dict):
                 position = explanation["sample_index"]
                 explanation["sample_index"] = int(test_positions[position])
 
+            for check in result.get("additivity_checks", []):
+                position = check["sample_index"]
+                check["sample_index"] = int(test_positions[position])
+
             result["sample_index_description"] = (
                 "Zero-based row position within the original held-out test set."
             )

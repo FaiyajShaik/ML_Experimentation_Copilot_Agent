@@ -250,6 +250,53 @@ def test_linear_shap_values_reconstruct_log_odds(
         )
 
 
+def test_linear_shap_additivity_diagnostics_match_model_outputs(
+    trained_logistic_regression,
+):
+    model, X_train, X_test = trained_logistic_regression
+
+    result = explain_linear_model(
+        model,
+        X_train,
+        X_test,
+        explain_size=20,
+        random_state=42,
+    )
+
+    checks = result["additivity_checks"]
+
+    assert len(checks) == result["explained_samples"]
+
+    for check in checks:
+        sample_index = check["sample_index"]
+
+        actual_log_odds = model.decision_function(
+            X_test.iloc[[sample_index]]
+        )[0]
+
+        actual_probability = model.predict_proba(
+            X_test.iloc[[sample_index]]
+        )[0, 1]
+
+        assert np.isclose(
+            check["reconstructed_log_odds"],
+            actual_log_odds,
+            atol=1e-8,
+            rtol=1e-7,
+        )
+
+        assert check["absolute_additivity_error"] < 1e-8
+
+        assert np.isclose(
+            check["predicted_positive_probability"],
+            actual_probability,
+            atol=1e-8,
+            rtol=1e-7,
+        )
+
+        assert check["absolute_probability_error"] < 1e-8
+
+
 def test_linear_explanations_are_reproducible(
     trained_logistic_regression,
 ):
