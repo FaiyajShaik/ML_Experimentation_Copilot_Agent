@@ -265,6 +265,8 @@ if prompt:
 
                 st.session_state["request_count"] += 1
 
+                print("[AGENT DEBUG] Invocation started", flush=True)
+
                 result = agent.invoke(
                     {
                         "messages": (
@@ -275,9 +277,35 @@ if prompt:
                     config={"recursion_limit": 20},
                 )
 
+                print("[AGENT DEBUG] Invocation completed", flush=True)
+                print(
+                    f"[AGENT DEBUG] Result keys: {list(result.keys())}",
+                    flush=True,
+                )
+
                 updated_messages = result["messages"]
+
+                print(
+                    f"[AGENT DEBUG] Message count: {len(updated_messages)}",
+                    flush=True,
+                )
+
+                for index, message in enumerate(updated_messages[-5:]):
+                    print(
+                        f"[AGENT DEBUG] Message {index}: "
+                        f"type={type(message).__name__}, "
+                        f"content_type={type(message.content).__name__}, "
+                        f"tool_calls={getattr(message, 'tool_calls', None)}",
+                        flush=True,
+                    )
+
                 response = extract_response_text(
                     updated_messages[-1].content
+                )
+
+                print(
+                    f"[AGENT DEBUG] Extracted response length: {len(response)}",
+                    flush=True,
                 )
 
                 st.session_state["agent_messages"] = updated_messages
