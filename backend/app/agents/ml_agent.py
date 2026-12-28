@@ -3,6 +3,7 @@ import pandas as pd
 from langchain.agents import create_agent
 
 from backend.app.agents.experiment_tools import (
+    create_dataset_profile_tool,
     create_classification_tool,
     create_permutation_importance_tool,
     create_shap_explanation_tool,
@@ -45,6 +46,16 @@ FEATURE IMPORTANCE RULES:
 - If a tool returns an error, disclose that no calculation
   was completed.
 
+DATASET PROFILING RULES:
+- Use profile_uploaded_dataset for questions about the uploaded dataset.
+- Profile the original uploaded DataFrame, not transformed training data.
+- Pass the exact target column and problem type when known.
+- Never estimate or invent dataset dimensions, missing values,
+  class counts or percentages.
+- Dataset profiling does not require a completed experiment.
+- Do not rerun model training for dataset profiling requests.
+
+
 EXPERIMENT COMPARISON RULES:
 - Base comparisons on actual experiment results.
 - Do not claim that a difference is meaningful without
@@ -52,7 +63,8 @@ EXPERIMENT COMPARISON RULES:
 - Distinguish measured evidence from possible explanations.
 - A large training/testing performance gap is a warning
   sign of possible overfitting, not proof of memorizing noise.
-
+  
+  
 Currently, only classification experiments are supported.
 """
 
@@ -61,6 +73,8 @@ def build_ml_agent(model, df: pd.DataFrame):
     """Build the ML agent with shared experiment artifacts."""
 
     experiment_state = {}
+
+    dataset_profile_tool = create_dataset_profile_tool(df)
 
     classification_tool = create_classification_tool(
         df=df,
@@ -78,6 +92,7 @@ def build_ml_agent(model, df: pd.DataFrame):
     return create_agent(
         model=model,
         tools=[
+            dataset_profile_tool,
             classification_tool,
             permutation_tool,
             shap_tool,

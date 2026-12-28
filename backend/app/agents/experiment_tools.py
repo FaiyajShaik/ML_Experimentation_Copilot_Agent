@@ -9,6 +9,88 @@ from backend.app.services.permutation_importance import (
     calculate_permutation_importance,
 )
 from backend.app.api.experiments import make_json_safe
+from backend.app.services.profiling import (
+    get_dataset_overview,
+    get_missing_value_profile,
+    get_data_type_profile,
+)
+from backend.app.services.target_detection import (
+    analyze_target_distribution,
+)
+
+
+def create_dataset_profile_tool(df: pd.DataFrame):
+    """Create a tool for profiling the original uploaded dataset."""
+
+    @tool
+    def profile_uploaded_dataset(
+        target_column: str | None = None,
+        problem_type: str | None = None,
+    ) -> dict:
+        """Inspect the original uploaded dataset without training models.
+
+        Use this tool for dataset dimensions, missing values,
+        column types, identifiers and target class distribution.
+
+        Args:
+            target_column: Exact target column name, if known.
+            problem_type: Classification or regression, if known.
+        """
+        try:
+            if df is None or not isinstance(df, pd.DataFrame):
+                return {
+                    "status": "error",
+                    "message": "No uploaded dataset is available.",
+                }
+
+            overview = get_dataset_overview(df)
+            missing = get_missing_value_profile(df)
+            data_types = get_data_type_profile(df)
+
+            result = {
+                "status": "success",
+                "dataset_overview": overview,
+                "missing_value_profile": missing,
+                "data_type_profile": data_types,
+                "identifier_columns": data_types["identifier"],
+                "target_distribution": None,
+            }
+
+            if target_column:
+                if target_column not in df.columns:
+                    return {
+                        "status": "error",
+                        "message": (
+                            f"Target column '{target_column}' "
+                            "does not exist in the uploaded dataset."
+                        ),
+                        "available_columns": df.columns.tolist(),
+                    }
+
+                if problem_type:
+                    distribution = analyze_target_distribution(
+                        df[target_column],
+                        problem_type=problem_type.lower(),
+                    )
+                    result["target_column"] = target_column
+                    result["problem_type"] = problem_type.lower()
+                    result["target_distribution"] = distribution
+                else:
+                    result["target_column"] = target_column
+                    result["target_distribution"] = (
+                        analyze_target_distribution(df[target_column])
+                    )
+
+            return make_json_safe(result)
+
+        except Exception as exc:
+            return {
+                "status": "error",
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:1000],
+            }
+
+    return profile_uploaded_dataset
 
 
 def create_classification_tool(
