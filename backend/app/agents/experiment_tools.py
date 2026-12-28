@@ -169,6 +169,7 @@ def create_shap_explanation_tool(experiment_state: dict):
             explain_size: Number of test rows to explain.
             top_features: Maximum features shown per explanation.
         """
+        print("[SHAP DEBUG] Tool started", flush=True)
 
         experiment = experiment_state.get("last_experiment")
 
