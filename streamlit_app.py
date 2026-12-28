@@ -321,12 +321,37 @@ if prompt:
 
                 response = extract_response_text(
                     updated_messages[-1].content
-                )
+                ).strip()
+
+                # Fallback: preserve actual tool output if the final
+                # AI message is empty after tool execution.
+                if not response or response == "[]":
+                    for message in reversed(updated_messages):
+                        if getattr(message, "type", "") != "tool":
+                            continue
+
+                        tool_response = extract_response_text(
+                            message.content
+                        ).strip()
+
+                        if tool_response and tool_response != "[]":
+                            response = (
+                                "### Actual tool execution result\\n\\n"
+                                + "```json\\n"
+                                + tool_response
+                                + "\\n```"
+                            )
+                            print(
+                                "[AGENT DEBUG] Using tool-result fallback",
+                                flush=True,
+                            )
+                            break
 
                 print(
                     f"[AGENT DEBUG] Extracted response length: {len(response)}",
                     flush=True,
                 )
+
 
                 st.session_state["agent_messages"] = updated_messages
 
