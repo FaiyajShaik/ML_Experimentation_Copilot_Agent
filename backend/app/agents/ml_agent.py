@@ -9,6 +9,7 @@ from backend.app.agents.experiment_tools import (
     create_shap_explanation_tool,
     create_regression_tool,
     create_regression_permutation_importance_tool,
+    create_regression_shap_explanation_tool,
 )
 
 
@@ -43,6 +44,12 @@ DATASET GROUNDING RULES:
 - If a column is unavailable, say so clearly.
 
 FEATURE IMPORTANCE RULES:
+- For classification SHAP requests, use explain_model_with_shap.
+- For regression SHAP requests, use explain_regression_model_with_shap.
+- Never use classification SHAP tools for regression experiments.
+- Never use regression SHAP tools for classification experiments.
+- Regression SHAP must reuse the fitted regression model and preprocessor.
+- Regression SHAP explanations must pass prediction additivity validation.
 - Never claim that a feature is important based only on
   general domain knowledge.
 - Never invent feature importance scores, rankings,
@@ -120,6 +127,10 @@ def build_ml_agent(model, df: pd.DataFrame):
         experiment_state=experiment_state,
     )
 
+    regression_shap_tool = create_regression_shap_explanation_tool(
+        experiment_state=experiment_state,
+    )
+
     return create_agent(
         model=model,
         tools=[
@@ -129,6 +140,7 @@ def build_ml_agent(model, df: pd.DataFrame):
             permutation_tool,
             regression_permutation_tool,
             shap_tool,
+            regression_shap_tool,
         ],
         system_prompt=SYSTEM_PROMPT,
     )

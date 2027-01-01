@@ -1,3 +1,4 @@
+import numpy as np
 from backend.app.services.permutation_importance import calculate_regression_permutation_importance
 
 from backend.app.services.experimentation import run_regression_experiment
@@ -597,3 +598,200 @@ def create_regression_permutation_importance_tool(experiment_state: dict):
             }
 
     return calculate_regression_feature_importance
+
+
+def create_regression_shap_explanation_tool(experiment_state: dict):
+    """Create a SHAP explanation tool for existing regression experiments."""
+
+    @tool
+    def explain_regression_model_with_shap(
+        model_name: str,
+        background_size: int = 100,
+        explain_size: int = 100,
+        top_features: int = 10,
+    ) -> dict:
+        """Explain an existing fitted regression model using SHAP.
+
+        Does not retrain the model or refit the preprocessor.
+
+        Args:
+            model_name: Exact trained regression model name.
+            background_size: Number of training rows for the SHAP background.
+            explain_size: Number of held-out test rows to explain.
+            top_features: Number of local feature contributions to return.
+        """
+        experiment = experiment_state.get("last_regression_experiment")
+
+        if not experiment or experiment.get("experiment_status") != "completed":
+            return {
+                "status": "error",
+                "message": "No completed regression experiment is available.",
+            }
+
+        trained_models = experiment.get("trained_models", {})
+
+        if model_name not in trained_models:
+            return {
+                "status": "error",
+                "message": (
+                    f"Unknown regression model '{model_name}'. "
+                    f"Available models: {list(trained_models)}"
+                ),
+            }
+
+        if background_size < 1 or explain_size < 1 or top_features < 1:
+            return {
+                "status": "error",
+                "message": "All SHAP size parameters must be positive integers.",
+            }
+
+        required = ("preprocessor", "X_train", "X_test")
+        missing = [key for key in required if experiment.get(key) is None]
+
+        if missing:
+            return {
+                "status": "error",
+                "message": f"Missing regression experiment artifacts: {missing}",
+            }
+
+        try:
+            import scipy.sparse as sp
+            from backend.app.services.model_explainability import (
+                explain_regression_model,
+            )
+
+            preprocessor = experiment["preprocessor"]
+            X_train = experiment["X_train"]
+            X_test = experiment["X_test"]
+
+            if len(X_train) == 0 or len(X_test) == 0:
+                raise ValueError("Training and test datasets cannot be empty.")
+
+            rng = np.random.default_rng(42)
+
+            background_positions = np.sort(
+                rng.choice(
+                    len(X_train),
+                    size=min(background_size, len(X_train)),
+                    replace=False,
+                )
+            )
+            explain_positions = np.sort(
+                rng.choice(
+                    len(X_test),
+                    size=min(explain_size, len(X_test)),
+                    replace=False,
+                )
+            )
+
+            # Transform with the already-fitted preprocessor only.
+            background_transformed = preprocessor.transform(
+                X_train.iloc[background_positions]
+            )
+            explain_transformed = preprocessor.transform(
+                X_test.iloc[explain_positions]
+            )
+
+            if sp.issparse(background_transformed):
+                background_transformed = background_transformed.toarray()
+
+            if sp.issparse(explain_transformed):
+                explain_transformed = explain_transformed.toarray()
+
+            if hasattr(preprocessor, "get_feature_names_out"):
+                feature_names = preprocessor.get_feature_names_out().tolist()
+            else:
+                feature_names = [
+                    f"feature_{i}"
+                    for i in range(background_transformed.shape[1])
+                ]
+
+            background_df = pd.DataFrame(
+                background_transformed,
+                columns=feature_names,
+            )
+            explain_df = pd.DataFrame(
+                explain_transformed,
+                columns=feature_names,
+            )
+
+            result = explain_regression_model(
+                model=trained_models[model_name],
+                X_train=background_df,
+                X_test=explain_df,
+                background_size=len(background_df),
+                explain_size=len(explain_df),
+                top_features=top_features,
+                random_state=42,
+            )
+
+            if result.get("additivity_verified") is not True:
+                return {
+                    "status": "error",
+                    "message": "Regression SHAP failed prediction additivity validation.",
+                    "model_name": model_name,
+                    "additivity_verified": False,
+                }
+
+            # The SHAP service samples both inputs again using the same
+            # random seed. Reproduce its sampling sequence so returned
+            # sample indices map to the correct original held-out test rows.
+            mapping_rng = np.random.default_rng(42)
+
+            mapping_rng.choice(
+                len(background_df),
+                size=len(background_df),
+                replace=False,
+            )
+
+            service_explain_positions = mapping_rng.choice(
+                len(explain_df),
+                size=len(explain_df),
+                replace=False,
+            )
+
+            original_test_positions = explain_positions[
+                service_explain_positions
+            ]
+
+            for item in result.get("local_explanations", []):
+                idx = item.get("sample_index")
+                if isinstance(idx, (int, np.integer)):
+                    if not 0 <= int(idx) < len(original_test_positions):
+                        raise ValueError(
+                            f"Invalid local explanation sample index: {idx}"
+                        )
+                    item["sample_index"] = int(original_test_positions[idx])
+
+            for item in result.get("additivity_checks", []):
+                idx = item.get("sample_index")
+                if isinstance(idx, (int, np.integer)):
+                    if not 0 <= int(idx) < len(original_test_positions):
+                        raise ValueError(
+                            f"Invalid additivity sample index: {idx}"
+                        )
+                    item["sample_index"] = int(original_test_positions[idx])
+
+            # Do not return the potentially large raw SHAP matrix.
+            result.pop("shap_values", None)
+
+            result.update({
+                "model_name": model_name,
+                "feature_names_are_transformed": True,
+                "background_rows_used": len(background_df),
+                "test_rows_explained": len(explain_df),
+                "retrained_model": False,
+                "refitted_preprocessor": False,
+            })
+
+            return make_json_safe(result)
+
+        except Exception as exc:
+            return {
+                "status": "error",
+                "stage": "regression_shap_explanation",
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:1000],
+            }
+
+    return explain_regression_model_with_shap
