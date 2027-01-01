@@ -34,8 +34,8 @@ def _validate_explainability_inputs(
     if not hasattr(model, "classes_"):
         raise ValueError("Model must be fitted.")
 
-    if len(model.classes_) != 2:
-        raise ValueError("Only binary classification is supported.")
+    if len(model.classes_) < 2:
+        raise ValueError("At least two target classes are required.")
 
     feature_names = X_train.columns.tolist()
 
@@ -153,10 +153,11 @@ def explain_linear_model(
     random_state=42,
 ):
     """
-    Generate global and local SHAP explanations for a fitted
-    binary linear classifier such as Logistic Regression.
+    Generate global and local SHAP explanations for binary
+    and multiclass fitted linear classifiers.
 
-    SHAP values explain the positive class's log-odds.
+    Binary explanations use the positive-class log-odds.
+    Multiclass explanations use class-specific decision scores.
     """
 
     if not hasattr(model, "coef_"):
@@ -171,146 +172,251 @@ def explain_linear_model(
         top_features,
     )
 
-    # 1. Select reproducible background and explanation samples.
     rng = np.random.default_rng(random_state)
 
     background_count = min(background_size, len(X_train))
     explain_count = min(explain_size, len(X_test))
 
     background_indices = rng.choice(
-        len(X_train),
-        background_count,
-        replace=False,
+        len(X_train), background_count, replace=False
     )
-
     explain_indices = rng.choice(
-        len(X_test),
-        explain_count,
-        replace=False,
+        len(X_test), explain_count, replace=False
     )
 
     background_data = X_train.iloc[background_indices]
     explanation_data = X_test.iloc[explain_indices]
 
-    # 2. Generate SHAP explanations.
     explainer = shap.LinearExplainer(model, background_data)
-
     explanation = explainer(explanation_data)
 
     shap_values = np.asarray(explanation.values)
     base_values = np.asarray(explanation.base_values)
 
-    if shap_values.shape != (explain_count, len(feature_names)):
-        raise ValueError("Unexpected SHAP output dimensions.")
+    n_classes = len(model.classes_)
+    n_features = len(feature_names)
 
-    if base_values.ndim == 0:
-        base_values = np.repeat(base_values, explain_count)
+    # Normalize legacy SHAP list output and modern Explanation output.
+    if isinstance(explanation.values, list):
+        shap_values = np.stack(
+            [np.asarray(value) for value in explanation.values],
+            axis=-1,
+        )
 
-    if base_values.shape != (explain_count,):
-        raise ValueError("Unexpected SHAP base value dimensions.")
+    if n_classes == 2 and shap_values.shape == (
+        explain_count, n_features
+    ):
+        base_values = np.asarray(base_values).reshape(-1)
 
-    # 3. Verify SHAP additivity against the fitted model.
-    positive_class_index = 1
+        if base_values.ndim == 0:
+            base_values = np.repeat(base_values, explain_count)
 
-    if not hasattr(model, "decision_function"):
+        if base_values.shape != (explain_count,):
+            raise ValueError("Unexpected SHAP base value dimensions.")
+
+        decision_values = np.asarray(
+            model.decision_function(explanation_data)
+        ).reshape(-1)
+
+        probabilities = np.asarray(
+            model.predict_proba(explanation_data)
+        )
+
+        shap_sums = shap_values.sum(axis=1)
+        reconstructed = base_values + shap_sums
+
+        from scipy.special import expit
+
+        probability_from_decision = expit(decision_values)
+
+        additivity_checks = [
+            {
+                "sample_index": int(explain_indices[i]),
+                "base_value": float(base_values[i]),
+                "shap_value_sum": float(shap_sums[i]),
+                "reconstructed_log_odds": float(reconstructed[i]),
+                "actual_decision_function": float(decision_values[i]),
+                "absolute_additivity_error": float(
+                    abs(reconstructed[i] - decision_values[i])
+                ),
+                "predicted_positive_probability": float(
+                    probabilities[i, 1]
+                ),
+                "probability_from_decision_function": float(
+                    probability_from_decision[i]
+                ),
+                "absolute_probability_error": float(
+                    abs(
+                        probabilities[i, 1]
+                        - probability_from_decision[i]
+                    )
+                ),
+            }
+            for i in range(explain_count)
+        ]
+
+        feature_importance = _build_feature_importance(
+            feature_names, shap_values
+        )
+
+        local_explanations = _build_local_explanations(
+            model,
+            explanation_data,
+            explain_indices,
+            shap_values,
+            base_values,
+            feature_names,
+            top_features,
+            1,
+        )
+
+        return {
+            "status": "completed",
+            "explainer_type": "LinearExplainer",
+            "output_scale": "log_odds",
+            "class_count": 2,
+            "background_samples": background_count,
+            "explained_samples": explain_count,
+            "feature_count": n_features,
+            "feature_importance": feature_importance.to_dict(
+                orient="records"
+            ),
+            "local_explanations": local_explanations,
+            "additivity_checks": additivity_checks,
+            "additivity_check_description": (
+                "Base value plus SHAP values is compared against "
+                "the positive-class decision function."
+            ),
+            "shap_values": shap_values,
+        }
+
+    # Multiclass SHAP output: samples x features x classes.
+    if shap_values.shape != (
+        explain_count, n_features, n_classes
+    ):
         raise ValueError(
-            "Model does not expose decision_function for SHAP verification."
+            "Unexpected multiclass SHAP dimensions: "
+            f"{shap_values.shape}"
+        )
+
+    if base_values.shape == (n_classes,):
+        base_values = np.tile(base_values, (explain_count, 1))
+
+    if base_values.shape != (explain_count, n_classes):
+        raise ValueError(
+            "Unexpected multiclass SHAP base value dimensions: "
+            f"{base_values.shape}"
         )
 
     decision_values = np.asarray(
         model.decision_function(explanation_data)
-    ).reshape(-1)
-
-    predicted_probabilities = np.asarray(
-        model.predict_proba(explanation_data)
     )
 
-    if decision_values.shape != (explain_count,):
-        raise ValueError("Unexpected decision_function output dimensions.")
+    if decision_values.shape != (explain_count, n_classes):
+        raise ValueError(
+            "Unexpected multiclass decision_function dimensions."
+        )
 
-    if predicted_probabilities.shape[0] != explain_count:
-        raise ValueError("Unexpected predict_proba output dimensions.")
-
-    if predicted_probabilities.shape[1] <= positive_class_index:
-        raise ValueError("Positive-class probability is unavailable.")
-
+    # Verify SHAP additivity separately for every class.
     shap_sums = shap_values.sum(axis=1)
-    reconstructed_outputs = base_values + shap_sums
+    reconstructed = base_values + shap_sums
 
-    from scipy.special import expit
-
-    probabilities_from_decision = expit(decision_values)
-    actual_positive_probabilities = predicted_probabilities[
-        :, positive_class_index
-    ]
+    probabilities = np.asarray(
+        model.predict_proba(explanation_data)
+    )
 
     additivity_checks = []
 
     for i in range(explain_count):
-        additivity_checks.append({
-            "sample_index": int(explain_indices[i]),
-            "base_value": float(base_values[i]),
-            "shap_value_sum": float(shap_sums[i]),
-            "reconstructed_log_odds": float(reconstructed_outputs[i]),
-            "actual_decision_function": float(decision_values[i]),
-            "absolute_additivity_error": float(
-                abs(reconstructed_outputs[i] - decision_values[i])
-            ),
-            "predicted_positive_probability": float(
-                actual_positive_probabilities[i]
-            ),
-            "probability_from_decision_function": float(
-                probabilities_from_decision[i]
-            ),
-            "absolute_probability_error": float(
-                abs(
-                    actual_positive_probabilities[i]
-                    - probabilities_from_decision[i]
-                )
-            ),
-        })
+        for class_index, class_label in enumerate(model.classes_):
+            additivity_checks.append({
+                "sample_index": int(explain_indices[i]),
+                "class": str(class_label),
+                "base_value": float(base_values[i, class_index]),
+                "shap_value_sum": float(
+                    shap_sums[i, class_index]
+                ),
+                "reconstructed_decision_score": float(
+                    reconstructed[i, class_index]
+                ),
+                "actual_decision_score": float(
+                    decision_values[i, class_index]
+                ),
+                "absolute_additivity_error": float(
+                    abs(
+                        reconstructed[i, class_index]
+                        - decision_values[i, class_index]
+                    )
+                ),
+                "predicted_class_probability": float(
+                    probabilities[i, class_index]
+                ),
+            })
 
-    # 4. Calculate global feature importance.
-    feature_importance = _build_feature_importance(
-        feature_names,
-        shap_values,
+    # Aggregate absolute SHAP values across samples and classes.
+    mean_importance = np.mean(
+        np.abs(shap_values), axis=(0, 2)
     )
 
-    # 4. Generate local explanations.
-    positive_class_index = 1
+    feature_importance = pd.DataFrame({
+        "feature": feature_names,
+        "mean_absolute_shap": mean_importance,
+    }).sort_values(
+        "mean_absolute_shap",
+        ascending=False,
+    ).reset_index(drop=True)
 
-    local_explanations = _build_local_explanations(
-        model,
-        explanation_data,
-        explain_indices,
-        shap_values,
-        base_values,
-        feature_names,
-        top_features,
-        positive_class_index,
-    )
+    # Preserve class-specific feature importance and local explanations.
+    class_feature_importance = {}
+    class_local_explanations = {}
+
+    for class_index, class_label in enumerate(model.classes_):
+        class_values = shap_values[:, :, class_index]
+        class_bases = base_values[:, class_index]
+
+        class_importance = _build_feature_importance(
+            feature_names, class_values
+        )
+
+        class_feature_importance[str(class_label)] = (
+            class_importance.to_dict(orient="records")
+        )
+
+        class_local_explanations[str(class_label)] = (
+            _build_local_explanations(
+                model,
+                explanation_data,
+                explain_indices,
+                class_values,
+                class_bases,
+                feature_names,
+                top_features,
+                class_index,
+            )
+        )
 
     return {
         "status": "completed",
         "explainer_type": "LinearExplainer",
-        "output_scale": "log_odds",
+        "output_scale": "class_decision_scores",
+        "class_count": n_classes,
+        "classes": [str(label) for label in model.classes_],
         "background_samples": background_count,
         "explained_samples": explain_count,
-        "feature_count": len(feature_names),
+        "feature_count": n_features,
         "feature_importance": feature_importance.to_dict(
             orient="records"
         ),
-        "local_explanations": local_explanations,
+        "class_feature_importance": class_feature_importance,
+        "local_explanations": class_local_explanations,
         "additivity_checks": additivity_checks,
         "additivity_check_description": (
-            "For each sample, base_value + sum(SHAP values) is compared "
-            "against the model decision_function output. Logistic "
-            "Regression outputs are on the log-odds scale."
+            "For every sample and class, base value plus "
+            "the sum of SHAP values is compared against "
+            "the corresponding decision_function score."
         ),
         "shap_values": shap_values,
     }
-
-
 
 
 def explain_tree_model(
