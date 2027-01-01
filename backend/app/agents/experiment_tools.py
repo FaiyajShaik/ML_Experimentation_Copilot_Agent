@@ -380,9 +380,19 @@ def create_shap_explanation_tool(experiment_state: dict):
                     random_state=42,
                 )
 
-            for explanation in result["local_explanations"]:
-                position = explanation["sample_index"]
-                explanation["sample_index"] = int(test_positions[position])
+            local_explanations = result["local_explanations"]
+
+            if isinstance(local_explanations, dict):
+                explanation_groups = local_explanations.values()
+            else:
+                explanation_groups = [local_explanations]
+
+            for group in explanation_groups:
+                for explanation in group:
+                    position = explanation["sample_index"]
+                    explanation["sample_index"] = int(
+                        test_positions[position]
+                    )
 
             for check in result.get("additivity_checks", []):
                 position = check["sample_index"]
