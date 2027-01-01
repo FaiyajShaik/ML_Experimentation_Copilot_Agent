@@ -166,7 +166,9 @@ with st.sidebar:
     st.divider()
 
     if st.button("Clear Conversation"):
-        reset_session()
+        st.session_state["messages"] = []
+        st.session_state["agent_messages"] = []
+        st.session_state["request_count"] = 0
         st.rerun()
 
 
