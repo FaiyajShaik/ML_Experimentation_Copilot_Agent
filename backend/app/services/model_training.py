@@ -1,4 +1,5 @@
 
+from sklearn.preprocessing import LabelEncoder
 from sklearn.linear_model import LogisticRegression, LinearRegression
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
@@ -111,9 +112,14 @@ def train_random_forest(
 
 
 
-def train_xgboost(X_train, y_train) -> dict:
+def train_xgboost(X_train, y_train):
     if len(X_train) != len(y_train):
-        raise ValueError("X_train and y_train must contain the same number of records.")
+        raise ValueError(
+            "Training features and target must have the same number of records."
+        )
+
+    label_encoder = LabelEncoder()
+    y_train_encoded = label_encoder.fit_transform(y_train)
 
     model = XGBClassifier(
         n_estimators=100,
@@ -124,21 +130,21 @@ def train_xgboost(X_train, y_train) -> dict:
         n_jobs=-1,
     )
 
-    model.fit(X_train, y_train)
+    model.fit(X_train, y_train_encoded)
+
+    model._target_label_encoder = label_encoder
 
     return {
         "model": model,
         "model_name": "XGBoost",
         "training_records": len(y_train),
-        "training_accuracy": round(model.score(X_train, y_train), 4),
-        "number_of_trees": model.n_estimators,
+        "training_accuracy": round(
+            model.score(X_train, y_train_encoded), 4
+        ),
         "status": "trained",
     }
-    
-    
-    
-    
-    
+
+
 def train_lightgbm(X_train, y_train) -> dict:
     if len(X_train) != len(y_train):
         raise ValueError("X_train and y_train must contain the same number of records.")

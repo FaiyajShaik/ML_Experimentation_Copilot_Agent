@@ -45,11 +45,48 @@ def calculate_permutation_importance(
     if not hasattr(model, "classes_"):
         raise ValueError("Model must be fitted.")
 
-    if len(model.classes_) != 2:
-        raise ValueError("Only binary classification is supported.")
+    label_encoder = getattr(model, "_target_label_encoder", None)
 
-    if positive_label not in model.classes_:
-        raise ValueError("Positive label is not present in the model classes.")
+    scoring_y_test = y_test
+
+    if label_encoder is not None:
+        scoring_y_test = label_encoder.transform(y_test)
+
+    if len(model.classes_) < 2:
+        raise ValueError("At least two classes are required.")
+
+    if len(model.classes_) == 2:
+        if label_encoder is not None:
+            if positive_label not in label_encoder.classes_:
+                raise ValueError(
+                    "Positive label is not present in the original target classes."
+                )
+
+            scoring_positive_label = label_encoder.transform(
+                [positive_label]
+            )[0]
+        else:
+            scoring_positive_label = positive_label
+
+        if scoring_positive_label not in model.classes_:
+            raise ValueError(
+                "Positive label is not present in the model classes."
+            )
+
+        scorer = make_scorer(
+            f1_score,
+            pos_label=scoring_positive_label,
+            zero_division=0,
+        )
+        scoring_metric = "f1_score"
+
+    else:
+        scorer = make_scorer(
+            f1_score,
+            average="weighted",
+            zero_division=0,
+        )
+        scoring_metric = "weighted_f1_score"
 
     if not hasattr(preprocessor, "transform"):
         raise ValueError("Preprocessor must be fitted.")
@@ -66,22 +103,17 @@ def calculate_permutation_importance(
         ]
     )
 
-    scorer = make_scorer(
-        f1_score,
-        pos_label=positive_label,
-        zero_division=0,
-    )
 
     baseline_score = scorer(
         prediction_pipeline,
         X_test,
-        y_test,
+        scoring_y_test,
     )
 
     result = permutation_importance(
         estimator=prediction_pipeline,
         X=X_test,
-        y=y_test,
+        y=scoring_y_test,
         scoring=scorer,
         n_repeats=n_repeats,
         random_state=random_state,
@@ -108,7 +140,7 @@ def calculate_permutation_importance(
     return {
         "status": "completed",
         "method": "permutation_importance",
-        "scoring_metric": "f1_score",
+        "scoring_metric": scoring_metric,
         "baseline_f1_score": float(baseline_score),
         "n_repeats": n_repeats,
         "feature_count": len(X_test.columns),

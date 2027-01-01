@@ -123,6 +123,17 @@ def run_classification_experiment(
         train_predictions = model.predict(X_train_processed)
         test_predictions = model.predict(X_test_processed)
 
+        # Decode XGBoost predictions to original target labels.
+        label_encoder = getattr(model, "_target_label_encoder", None)
+
+        if label_encoder is not None:
+            train_predictions = label_encoder.inverse_transform(
+                train_predictions.astype(int)
+            )
+            test_predictions = label_encoder.inverse_transform(
+                test_predictions.astype(int)
+            )
+
         evaluation_result = evaluate_classification_model(
             model_name=model_name,
             y_train=y_train,
