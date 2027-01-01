@@ -1,3 +1,6 @@
+from backend.app.services.permutation_importance import calculate_regression_permutation_importance
+
+from backend.app.services.experimentation import run_regression_experiment
 import pandas as pd
 
 from langchain_core.tools import tool
@@ -450,3 +453,147 @@ def create_shap_explanation_tool(experiment_state: dict):
             }
 
     return explain_model_with_shap
+
+
+def create_regression_tool(
+    df: pd.DataFrame,
+    experiment_state: dict | None = None,
+):
+    """Create a regression tool with separate shared experiment state."""
+
+    if experiment_state is None:
+        experiment_state = {}
+
+    @tool
+    def run_regression(
+        target_column: str,
+        identifier_columns: list[str] | None = None,
+    ) -> dict:
+        """Train, evaluate and compare regression models.
+
+        Use this tool when the user requests a regression experiment
+        on the uploaded dataset.
+
+        Args:
+            target_column: Exact numeric prediction target column.
+            identifier_columns: Exact columns to exclude from training.
+        """
+
+        try:
+            result = run_regression_experiment(
+                df=df,
+                target_column=target_column,
+                identifier_columns=identifier_columns,
+            )
+
+            if result.get("experiment_status") == "completed":
+                experiment_state["last_regression_experiment"] = result
+
+            return make_json_safe({
+                "experiment_status": result["experiment_status"],
+                "problem_type": result["problem_type"],
+                "target_column": result["target_column"],
+                "split_metadata": result["split_metadata"],
+                "preprocessing_metadata": result["preprocessing_metadata"],
+                "training_results": result["training_results"],
+                "evaluation_results": result["evaluation_results"],
+                "comparison": result["comparison"],
+                "feature_columns": result.get("feature_columns", []),
+            })
+
+        except Exception as exc:
+            return {
+                "experiment_status": "failed",
+                "problem_type": "regression",
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:1000],
+            }
+
+    return run_regression
+
+
+
+def create_regression_permutation_importance_tool(experiment_state: dict):
+    """Create a tool for regression permutation feature importance."""
+
+    @tool
+    def calculate_regression_feature_importance(
+        model_name: str,
+        n_repeats: int = 10,
+        scoring_metric: str = "neg_mean_absolute_error",
+    ) -> dict:
+        """Calculate regression permutation feature importance.
+
+        Reuses an existing regression experiment without retraining.
+
+        Args:
+            model_name: Exact trained regression model name.
+            n_repeats: Number of feature shuffling repetitions.
+            scoring_metric: Either neg_mean_absolute_error or r2.
+        """
+
+        experiment = experiment_state.get("last_regression_experiment")
+
+        if not experiment:
+            return {
+                "status": "error",
+                "message": "No completed regression experiment is available.",
+            }
+
+        if experiment.get("experiment_status") != "completed":
+            return {
+                "status": "error",
+                "message": "The latest regression experiment did not complete.",
+            }
+
+        trained_models = experiment.get("trained_models", {})
+
+        if model_name not in trained_models:
+            return {
+                "status": "error",
+                "message": (
+                    f"Model '{model_name}' is not available. "
+                    f"Available models: {list(trained_models)}"
+                ),
+            }
+
+        required_artifacts = [
+            "preprocessor",
+            "X_test",
+            "y_test",
+        ]
+
+        missing_artifacts = [
+            key for key in required_artifacts if key not in experiment
+        ]
+
+        if missing_artifacts:
+            return {
+                "status": "error",
+                "message": (
+                    f"Regression experiment is missing artifacts: "
+                    f"{missing_artifacts}"
+                ),
+            }
+
+        try:
+            result = calculate_regression_permutation_importance(
+                model=trained_models[model_name],
+                preprocessor=experiment["preprocessor"],
+                X_test=experiment["X_test"],
+                y_test=experiment["y_test"],
+                scoring_metric=scoring_metric,
+                n_repeats=n_repeats,
+            )
+
+            result["model_name"] = model_name
+            return make_json_safe(result)
+
+        except Exception as exc:
+            return {
+                "status": "error",
+                "error_type": type(exc).__name__,
+                "message": str(exc)[:1000],
+            }
+
+    return calculate_regression_feature_importance
